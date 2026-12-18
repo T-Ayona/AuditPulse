@@ -1,4 +1,5 @@
-import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom'
+import { useState } from 'react'
+import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../store/authStore'
 import NotificationBell from './NotificationBell'
 import ThemeToggle from './ThemeToggle'
@@ -14,40 +15,30 @@ import {
   FileSpreadsheet,
   UserCircle2,
   LogOut,
-  Sparkles,
-  ChevronRight,
+  Search,
+  Activity,
 } from 'lucide-react'
-
-const ROUTE_TITLES = {
-  '/dashboard': 'Executive Dashboard',
-  '/audits': 'Audits',
-  '/audits/new': 'New Audit',
-  '/findings': 'Audit Findings',
-  '/capas': 'Corrective Actions (CAPA)',
-  '/capas/new': 'New CAPA',
-  '/my-capas': 'My Assigned CAPAs',
-  '/admin/users': 'User Management',
-  '/admin/departments': 'Departments',
-  '/admin/templates': 'Audit Templates',
-  '/profile': 'Account Profile',
-}
-
-function getPageLabel(pathname) {
-  if (ROUTE_TITLES[pathname]) return ROUTE_TITLES[pathname]
-  if (pathname.startsWith('/audits/')) return 'Audit Workspace'
-  if (pathname.startsWith('/findings/')) return 'Finding Investigation'
-  if (pathname.startsWith('/capas/')) return 'CAPA Review'
-  return 'AuditPulse'
-}
 
 export default function Layout() {
   const { user, logout } = useAuthStore()
   const navigate = useNavigate()
-  const location = useLocation()
+  const [globalQuery, setGlobalQuery] = useState('')
 
   const handleLogout = () => {
     logout()
     navigate('/login')
+  }
+
+  const handleSearchSubmit = (e) => {
+    e.preventDefault()
+    const q = globalQuery.trim().toLowerCase()
+    if (!q) return
+    if (q.includes('capa')) navigate('/capas')
+    else if (q.includes('user') && user?.role === 'admin') navigate('/admin/users')
+    else if (q.includes('dept') && user?.role === 'admin') navigate('/admin/departments')
+    else if (q.includes('audit')) navigate('/audits')
+    else navigate('/findings')
+    setGlobalQuery('')
   }
 
   const initials =
@@ -59,11 +50,10 @@ export default function Layout() {
       .slice(0, 2) || '??'
 
   const navLinkClass = ({ isActive }) => `nav-item${isActive ? ' active' : ''}`
-  const pageTitle = getPageLabel(location.pathname)
 
   return (
     <div className="app-layout">
-      {/* Sidebar */}
+      {/* Frosted Glass Sidebar */}
       <aside className="sidebar">
         <div className="sidebar-brand">
           <div className="brand-mark">
@@ -71,12 +61,11 @@ export default function Layout() {
           </div>
           <div>
             <h1>AuditPulse</h1>
-            <p>Audit &amp; CAPA Platform</p>
+            <p>Audit &amp; Compliance</p>
           </div>
         </div>
 
         <nav className="sidebar-nav">
-          <div className="nav-section-label">Workspace</div>
           <NavLink to="/dashboard" className={navLinkClass}>
             <LayoutDashboard className="nav-icon" size={18} />
             <span>Dashboard</span>
@@ -110,7 +99,7 @@ export default function Layout() {
 
           {user?.role === 'admin' && (
             <>
-              <div className="nav-section-label" style={{ marginTop: 10 }}>Administration</div>
+              <div className="nav-section-label" style={{ marginTop: 12 }}>Administration</div>
               <NavLink to="/admin/users" className={navLinkClass}>
                 <Users className="nav-icon" size={18} />
                 <span>Users</span>
@@ -126,7 +115,7 @@ export default function Layout() {
             </>
           )}
 
-          <div className="nav-section-label" style={{ marginTop: 10 }}>Account</div>
+          <div className="nav-section-label" style={{ marginTop: 12 }}>Account</div>
           <NavLink to="/profile" className={navLinkClass}>
             <UserCircle2 className="nav-icon" size={18} />
             <span>Profile</span>
@@ -138,12 +127,15 @@ export default function Layout() {
         </nav>
 
         <div className="sidebar-status-box">
-          <div style={{ fontWeight: 700, color: '#6ee7b7', marginBottom: 3, display: 'flex', alignItems: 'center' }}>
-            <span className="status-dot" />
-            AI Scanner Active
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 3 }}>
+            <span style={{ fontWeight: 700, color: '#6ee7b7', display: 'flex', alignItems: 'center' }}>
+              <span className="status-dot" />
+              System Status
+            </span>
+            <Activity size={14} color="#34d399" />
           </div>
           <div style={{ color: '#94a3b8', lineHeight: 1.4 }}>
-            Gemini 2.5 Flash · PDF, DOCX, XLSX &amp; Vision ready
+            All Systems Operational
           </div>
         </div>
 
@@ -156,28 +148,28 @@ export default function Layout() {
         </div>
       </aside>
 
-      {/* Main */}
+      {/* Main Content */}
       <div className="main-content">
         <header className="topbar">
-          <div className="topbar-left">
-            <div className="topbar-breadcrumb">
-              <span>{user?.department_name || 'Enterprise'}</span>
-              <ChevronRight size={14} />
-              <strong>{pageTitle}</strong>
-            </div>
-          </div>
+          <form className="topbar-search" onSubmit={handleSearchSubmit}>
+            <Search size={16} className="topbar-search-icon" />
+            <input
+              type="text"
+              className="topbar-search-input"
+              placeholder="Search audits, findings, CAPAs, or users..."
+              value={globalQuery}
+              onChange={(e) => setGlobalQuery(e.target.value)}
+            />
+          </form>
+
           <div className="topbar-actions">
-            <div className="topbar-pill">
-              <Sparkles size={12} />
-              ISO &amp; CAPA Ready
-            </div>
             <ThemeToggle />
             <NotificationBell />
             <button
               onClick={() => navigate('/profile')}
               className="sidebar-avatar"
-              title={user?.name}
-              style={{ width: 36, height: 36, fontSize: 12, border: 'none', cursor: 'pointer' }}
+              title={`${user?.name} (${user?.role})`}
+              style={{ width: 38, height: 38, fontSize: 12.5, border: '1px solid rgba(255,255,255,0.2)', cursor: 'pointer', borderRadius: '50%' }}
             >
               {initials}
             </button>
