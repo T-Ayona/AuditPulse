@@ -15,12 +15,42 @@ if (missing.length > 0) {
 
 const app = express();
 
+const normalizeOrigin = (url) => (url ? url.trim().replace(/\/+$/, '') : '');
+const allowedOrigins = [
+  normalizeOrigin(process.env.APP_URL),
+  'https://audit-pulse-nine.vercel.app',
+  'http://localhost:5173',
+].filter(Boolean);
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+
+    const normalized = normalizeOrigin(origin);
+    const isVercelPreview = /^https:\/\/audit-pulse[a-z0-9-]*\.vercel\.app$/i.test(normalized);
+
+    if (allowedOrigins.includes(normalized) || isVercelPreview) {
+      return callback(null, true);
+    }
+
+    return callback(new Error(`CORS blocked for origin: ${origin}`));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
 // Security
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(cors({ origin: process.env.APP_URL || 'http://localhost:5173', credentials: true }));
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // Auth rate limiter
-const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: { success: false, error: { code: 'RATE_LIMIT', message: 'Too many requests' } } });
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: { success: false, error: { code: 'RATE_LIMIT', message: 'Too many requests' } },
+});
 
 // Body parsers
 app.use(express.json({ limit: '10mb' }));
