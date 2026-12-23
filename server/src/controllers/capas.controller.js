@@ -57,11 +57,12 @@ const create = async (req, res, next) => {
     // Get employee details
     const emp = await db.query('SELECT name, email FROM users WHERE id = $1', [assigned_to]);
     if (emp.rows[0]) {
+      emailService.sendCapaAssigned(emp.rows[0].email, emp.rows[0].name, capa)
+        .catch((e) => console.error('Email error:', e.message));
       try {
-        await emailService.sendCapaAssigned(emp.rows[0].email, emp.rows[0].name, capa);
         await notificationService.create(assigned_to, 'capa_assigned', 'New CAPA Assigned to You',
           `You have been assigned: "${title}". Due: ${due_date}. Severity: ${severity.toUpperCase()}.`, capa.id, 'capa');
-      } catch (e) { console.error('Email error:', e.message); }
+      } catch (e) { console.error('Notification error:', e.message); }
     }
 
     res.status(201).json({ success: true, data: capa });

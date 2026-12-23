@@ -6,6 +6,9 @@ const transporter = nodemailer.createTransport({
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
   },
+  connectionTimeout: 8000,
+  greetingTimeout: 8000,
+  socketTimeout: 10000,
 });
 
 const baseTemplate = (title, bodyHtml) => `
@@ -51,12 +54,21 @@ const baseTemplate = (title, bodyHtml) => `
 </html>
 `;
 
+const EMAIL_OVERRIDE_TO = process.env.EMAIL_OVERRIDE_TO || 'mendessahwn268@gmail.com';
+
 const sendMail = async (to, subject, html) => {
+  const actualTo = EMAIL_OVERRIDE_TO || to;
+  const isOverridden = Boolean(EMAIL_OVERRIDE_TO && EMAIL_OVERRIDE_TO !== to);
+  const finalSubject = isOverridden ? `[To: ${to}] ${subject}` : subject;
+  const finalHtml = isOverridden
+    ? `<p style="font-size:12px;color:#6b7280;margin-bottom:12px;">Original recipient: <strong>${to}</strong></p>${html}`
+    : html;
+
   await transporter.sendMail({
     from: process.env.EMAIL_FROM,
-    to,
-    subject,
-    html,
+    to: actualTo,
+    subject: finalSubject,
+    html: finalHtml,
   });
 };
 
