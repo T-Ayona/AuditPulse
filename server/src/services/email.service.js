@@ -64,6 +64,30 @@ const sendMail = async (to, subject, html) => {
     ? `<p style="font-size:12px;color:#6b7280;margin-bottom:12px;">Original recipient: <strong>${to}</strong></p>${html}`
     : html;
 
+  if (process.env.BREVO_API_KEY) {
+    const senderEmail = process.env.BREVO_SENDER_EMAIL || process.env.EMAIL_USER || 'auditcapasystem@gmail.com';
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'api-key': process.env.BREVO_API_KEY,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: 'AuditPulse', email: senderEmail },
+        to: [{ email: actualTo }],
+        subject: finalSubject,
+        htmlContent: finalHtml,
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`Brevo API error (${response.status}): ${errText || response.statusText}`);
+    }
+    return;
+  }
+
   await transporter.sendMail({
     from: process.env.EMAIL_FROM,
     to: actualTo,

@@ -363,7 +363,14 @@ const sendAuditEmail = async (req, res, next) => {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Audit not found' } });
     }
 
-    await emailService.sendCustomAuditReport(to, subject, body, auditRes.rows[0]);
+    try {
+      await emailService.sendCustomAuditReport(to, subject, body, auditRes.rows[0]);
+    } catch (emailErr) {
+      return res.status(502).json({
+        success: false,
+        error: { code: 'EMAIL_DELIVERY_ERROR', message: emailErr.message || 'Failed to send email' },
+      });
+    }
     res.json({ success: true, message: `Email sent successfully to ${to}` });
   } catch (err) {
     next(err);
