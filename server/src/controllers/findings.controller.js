@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const geminiService = require('../services/gemini.service');
+const notificationService = require('../services/notification.service');
 
 const list = async (req, res, next) => {
   try {
@@ -68,6 +69,14 @@ const update = async (req, res, next) => {
       [title, description, severity, req.params.id]
     );
     if (!result.rows[0]) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Finding not found' } });
+    notificationService.create(
+      req.user.id,
+      'finding_updated',
+      'Finding Updated',
+      `Finding "${result.rows[0].title}" was updated.`,
+      result.rows[0].audit_id,
+      'audit'
+    );
     res.json({ success: true, data: result.rows[0] });
   } catch (err) { next(err); }
 };
@@ -90,6 +99,15 @@ const confirm = async (req, res, next) => {
         }
       })
       .catch(() => {});
+
+    notificationService.create(
+      req.user.id,
+      'finding_confirmed',
+      'Finding Confirmed',
+      `Finding "${result.rows[0].title}" has been confirmed.`,
+      result.rows[0].audit_id,
+      'audit'
+    );
 
     res.json({ success: true, data: result.rows[0] });
   } catch (err) { next(err); }

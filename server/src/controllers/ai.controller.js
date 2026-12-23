@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const geminiService = require('../services/gemini.service');
 const emailService = require('../services/email.service');
+const notificationService = require('../services/notification.service');
 const { extractText, isImage, isPDF, resolveMimeType } = require('../utils/fileParser');
 const fs = require('fs');
 
@@ -371,6 +372,14 @@ const sendAuditEmail = async (req, res, next) => {
         error: { code: 'EMAIL_DELIVERY_ERROR', message: emailErr.message || 'Failed to send email' },
       });
     }
+    notificationService.create(
+      req.user.id,
+      'email_sent',
+      'Audit Report Email Sent',
+      `Audit report for "${auditRes.rows[0].title}" was sent to ${to}.`,
+      audit_id,
+      'audit'
+    );
     res.json({ success: true, message: `Email sent successfully to ${to}` });
   } catch (err) {
     next(err);

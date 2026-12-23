@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { formatDistanceToNow } from 'date-fns'
-import { Bell, CheckCheck } from 'lucide-react'
+import { Bell, CheckCheck, X } from 'lucide-react'
 import api from '../api/axios'
 
 export default function NotificationBell() {
@@ -24,6 +24,11 @@ export default function NotificationBell() {
 
   const markAllRead = useMutation({
     mutationFn: () => api.patch('/notifications/read-all'),
+    onSuccess: () => qc.invalidateQueries(['notifications']),
+  })
+
+  const dismissNotif = useMutation({
+    mutationFn: (id) => api.delete(`/notifications/${id}`),
     onSuccess: () => qc.invalidateQueries(['notifications']),
   })
 
@@ -83,7 +88,31 @@ export default function NotificationBell() {
                   key={n.id}
                   className={`notif-item${!n.is_read ? ' unread' : ''}`}
                   onClick={() => handleClick(n)}
+                  style={{ position: 'relative', paddingRight: 32 }}
                 >
+                  <button
+                    type="button"
+                    aria-label="Dismiss notification"
+                    title="Dismiss"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      dismissNotif.mutate(n.id)
+                    }}
+                    style={{
+                      position: 'absolute',
+                      top: 10,
+                      right: 10,
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'var(--text-muted)',
+                      cursor: 'pointer',
+                      padding: 2,
+                      lineHeight: 1,
+                      borderRadius: 4,
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
                   <div className="notif-item-title">{n.title}</div>
                   <div className="notif-item-msg">{n.message}</div>
                   <div className="notif-item-time">

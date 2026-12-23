@@ -49,6 +49,14 @@ const create = async (req, res, next) => {
        VALUES ($1,$2,$3,$4,$5,$6,'draft') RETURNING *`,
       [title, department_id, template_id || null, req.user.id, audit_date, notes || null]
     );
+    notificationService.create(
+      req.user.id,
+      'audit_created',
+      'Audit Created',
+      `Audit "${title}" has been created.`,
+      result.rows[0].id,
+      'audit'
+    );
     res.status(201).json({ success: true, data: result.rows[0] });
   } catch (err) { next(err); }
 };
