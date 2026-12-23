@@ -141,7 +141,13 @@ const complete = async (req, res, next) => {
 const uploadDocument = async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: { code: 'NO_FILE', message: 'No file uploaded' } });
-    const { audit_id } = req.params;
+    const audit_id = req.params.id;
+
+    const auditCheck = await db.query('SELECT id FROM audits WHERE id = $1', [audit_id]);
+    if (!auditCheck.rows[0]) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Audit not found' } });
+    }
+
     const filePath = req.file.path.replace(/\\/g, '/');
 
     // Pre-extract text so scanning is fast & previewable
