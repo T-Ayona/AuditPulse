@@ -1,6 +1,18 @@
 const db = require('../config/db');
 const PDFDocument = require('pdfkit');
 const ExcelJS = require('exceljs');
+const {
+  Document,
+  Packer,
+  Paragraph,
+  TextRun,
+  Table,
+  TableRow,
+  TableCell,
+  HeadingLevel,
+  WidthType,
+  BorderStyle,
+} = require('docx');
 
 const SEV_ORDER = { critical: 1, major: 2, minor: 3, observation: 4 };
 const SEV_COLORS = {
@@ -563,4 +575,176 @@ const exportCapasCSV = async (req, res, next) => {
   }
 };
 
-module.exports = { exportAuditPDF, exportAuditXLSX, exportCapasCSV };
+const exportAuditDOCX = async (req, res, next) => {
+  try {
+    const auditRes = await db.query(
+      `SELECT a.*, d.name as department_name, u.name as auditor_name, t.name as template_name
+       FROM audits a
+       JOIN departments d ON a.department_id = d.id
+       JOIN users u ON a.auditor_id = u.id
+       LEFT JOIN audit_templates t ON a.template_id = t.id
+       WHERE a.id = $1`,
+      [req.params.id]
+    );
+    if (!auditRes.rows[0]) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Audit not found' } });
+    }
+    const a = auditRes.rows[0];
+
+    const findingsRes = await db.query(
+      `SELECT f.*, u.name as confirmed_by_name
+       FROM findings f
+       LEFT JOIN users u ON f.confirmed_by = u.id
+       WHERE f.audit_id = $1`,
+      [req.params.id]
+    );
+    const findings = [...findingsRes.rows].sort(
+      (x, y) => (SEV_ORDER[x.severity] || 9) - (SEV_ORDER[y.severity] || 9)
+    );
+
+    const capasRes = await db.query(
+      `SELECT c.*, u.name as assigned_to_name, f.title as finding_title
+       FROM capas c
+       JOIN findings f ON c.finding_id = f.id
+       LEFT JOIN users u ON c.assigned_to = u.id
+       WHERE f.audit_id = $1
+       ORDER BY c.due_date ASC`,
+      [req.params.id]
+    );
+
+    const docsRes = await db.query(
+      `SELECT file_name, file_size_bytes, gemini_analyzed, uploaded_at
+       FROM audit_documents WHERE audit_id = $1 ORDER BY uploaded_at ASC`,
+      [req.params.id]
+    );
+
+    const makeCell = (text, bold = false) =>
+      new TableCell({
+        children: [new Paragraph({ children: [new TextRun({ text: String(text || '—'), bold, size: 20 })] })],
+        margins: { top: 80, bottom: 80, left: 120, right: 120 },
+      });
+
+    const metaTable = new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: {
+        top: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
+        bottom: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
+        left: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
+        right: { style: BorderStyle.SINGLE, size: 1, color: 'CBD5E1' },
+        insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
+        insideVertical: { style: BorderStyle.SINGLE, size: 1, color: 'E2E8F0' },
+      },
+      rows: [
+        new TableRow({ children: [makeCell('Department', true), makeCell(a.department_name)] }),
+        new TableRow({ children: [makeCell('Lead Auditor', true), makeCell(a.auditor_name)] }),
+        new TableRow({ children: [makeCell('Audit Date', true), makeCell(fmtDate(a.audit_date))] }),
+        new TableRow({ children: [makeCell('Status', true), makeCell(STATUS_LABELS[a.status] || a.status)] }),
+        new TableRow({ children: [makeCell('Template', true), makeCell(a.template_name || 'Standard Engineering Audit')] }),
+        new TableRow({ children: [makeCell('Total Findings', true), makeCell(findings.length)] }),
+      ],
+    });
+
+    const children = [
+      new Paragraph({
+        text: 'ENGINEERING AUDIT & CAPA REPORT',
+        heading: HeadingLevel.HEADING_3,
+      }),
+      new Paragraph({
+        text: a.title,
+        heading: HeadingLevel.HEADING_1,
+        spacing: { after: 200 },
+      }),
+      metaTable,
+      new Paragraph({ text: '', spacing: { after: 200 } }),
+    ];
+
+    if (a.notes) {
+      children.push(
+        new Paragraph({ text: 'Audit Scope & Notes', heading: HeadingLevel.HEADING_2 }),
+        new Paragraph({ text: a.notes, spacing: { after: 200 } })
+      );
+    }
+
+    children.push(new Paragraph({ text: `Detailed Findings (${findings.length})`, heading: HeadingLevel.HEADING_2 }));
+    if (findings.length === 0) {
+      children.push(new Paragraph({ text: 'No findings recorded for this audit.', spacing: { after: 200 } }));
+    } else {
+      findings.forEach((f, idx) => {
+        const ai = safeParseAI(f.ai_raw_output);
+        children.push(
+          new Paragraph({
+            spacing: { before: 160, after: 60 },
+            children: [
+              new TextRun({ text: `${idx + 1}. ${f.title} `, bold: true, size: 24 }),
+              new TextRun({ text: `[${String(f.severity || '').toUpperCase()}]`, bold: true, color: 'DC2626', size: 20 }),
+            ],
+          }),
+          new Paragraph({
+            children: [
+              new TextRun({
+                text: `Source: ${f.source === 'ai_suggested' ? 'Gemini AI' : 'Manual'} | Status: ${STATUS_LABELS[f.status] || f.status}${f.confirmed_by_name ? ` | Confirmed by ${f.confirmed_by_name}` : ''}`,
+                italics: true,
+                color: '64748B',
+                size: 18,
+              }),
+            ],
+          }),
+          new Paragraph({ text: f.description || '', spacing: { after: 80 } })
+        );
+        if (ai?.suggested_action) {
+          children.push(
+            new Paragraph({
+              spacing: { after: 120 },
+              children: [
+                new TextRun({ text: 'Recommended Action: ', bold: true, color: '1D4ED8' }),
+                new TextRun({ text: ai.suggested_action }),
+              ],
+            })
+          );
+        }
+      });
+    }
+
+    if (capasRes.rows.length > 0) {
+      children.push(new Paragraph({ text: `Linked CAPAs (${capasRes.rows.length})`, heading: HeadingLevel.HEADING_2, spacing: { before: 200 } }));
+      capasRes.rows.forEach((c, i) => {
+        children.push(
+          new Paragraph({
+            spacing: { before: 100, after: 80 },
+            children: [
+              new TextRun({ text: `${i + 1}. ${c.title} `, bold: true }),
+              new TextRun({ text: `— Owner: ${c.assigned_to_name || 'Unassigned'} | Due: ${fmtDate(c.due_date)} | Status: ${STATUS_LABELS[c.status] || c.status}` }),
+            ],
+          })
+        );
+      });
+    }
+
+    if (docsRes.rows.length > 0) {
+      children.push(new Paragraph({ text: `Supporting Documents (${docsRes.rows.length})`, heading: HeadingLevel.HEADING_2, spacing: { before: 200 } }));
+      docsRes.rows.forEach((d, i) => {
+        const kb = d.file_size_bytes ? `${(Number(d.file_size_bytes) / 1024).toFixed(1)} KB` : '—';
+        children.push(
+          new Paragraph({
+            text: `${i + 1}. ${d.file_name} (${kb}) — ${d.gemini_analyzed ? 'AI Scanned' : 'Pending Scan'}`,
+            spacing: { after: 60 },
+          })
+        );
+      });
+    }
+
+    const wordDoc = new Document({
+      sections: [{ properties: {}, children }],
+    });
+
+    const buffer = await Packer.toBuffer(wordDoc);
+    const fileSlug = sanitizeFileName(a.title);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.setHeader('Content-Disposition', `attachment; filename="audit-report-${fileSlug}.docx"`);
+    res.send(buffer);
+  } catch (err) {
+    next(err);
+  }
+};
+
+module.exports = { exportAuditPDF, exportAuditDOCX, exportAuditXLSX, exportCapasCSV };

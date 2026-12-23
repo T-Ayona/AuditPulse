@@ -27,6 +27,9 @@ import {
   Repeat2,
   ArrowRight,
   Zap,
+  Mail,
+  Send,
+  MessageSquare,
 } from 'lucide-react'
 import api from '../api/axios'
 import { useAuthStore } from '../store/authStore'
@@ -59,6 +62,17 @@ export default function AuditDetailPage() {
   const [findingModal, setFindingModal] = useState(false)
   const [newFinding, setNewFinding] = useState({ title: '', description: '', severity: 'major' })
   const [previewDoc, setPreviewDoc] = useState(null)
+
+  // Document Q&A state
+  const [qaQuestion, setQaQuestion] = useState('')
+  const [qaHistory, setQaHistory] = useState([])
+  const [askingQa, setAskingQa] = useState(false)
+
+  // Email Composer state
+  const [emailModal, setEmailModal] = useState(false)
+  const [emailForm, setEmailForm] = useState({ to: '', subject: '', body: '' })
+  const [draftingEmail, setDraftingEmail] = useState(false)
+  const [sendingEmail, setSendingEmail] = useState(false)
 
   const { data, isLoading } = useQuery({
     queryKey: ['audit', id],
@@ -178,6 +192,9 @@ export default function AuditDetailPage() {
       if (type === 'pdf') {
         await downloadFile(`/export/audits/${id}/pdf`, `audit-report-${id.slice(0, 8)}.pdf`)
         toast.success('PDF Audit Report downloaded!')
+      } else if (type === 'docx') {
+        await downloadFile(`/export/audits/${id}/docx`, `audit-report-${id.slice(0, 8)}.docx`)
+        toast.success('Word (.docx) Audit Report downloaded!')
       } else {
         await downloadFile(`/export/audits/${id}/xlsx`, `audit-report-${id.slice(0, 8)}.xlsx`)
         toast.success('Excel Audit Workbook downloaded!')
@@ -186,6 +203,66 @@ export default function AuditDetailPage() {
       toast.error(`Failed to export ${type.toUpperCase()} report`)
     }
     setExporting('')
+  }
+
+  const handleAskDocument = async (e) => {
+    e.preventDefault()
+    const q = qaQuestion.trim()
+    if (!q) return
+    setAskingQa(true)
+    try {
+      const res = await api.post(`/audits/${id}/ask`, { question: q })
+      setQaHistory((prev) => [
+        {
+          question: q,
+          answer: res.data.data.answer,
+          docs: res.data.data.documents_referenced || [],
+        },
+        ...prev,
+      ])
+      setQaQuestion('')
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || 'Failed to get AI answer')
+    }
+    setAskingQa(false)
+  }
+
+  const handleDraftEmail = async () => {
+    setDraftingEmail(true)
+    try {
+      const res = await api.post(`/audits/${id}/draft-email`, { tone: 'formal' })
+      setEmailForm((prev) => ({
+        ...prev,
+        subject: res.data.data.subject,
+        body: res.data.data.body,
+      }))
+      toast.success(
+        res.data.data.source === 'gemini_ai'
+          ? 'AI drafted email from audit findings!'
+          : 'Structured email draft generated!'
+      )
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || 'Failed to draft email')
+    }
+    setDraftingEmail(false)
+  }
+
+  const handleSendEmail = async (e) => {
+    e.preventDefault()
+    if (!emailForm.to.trim() || !emailForm.subject.trim() || !emailForm.body.trim()) {
+      toast.error('Please fill in recipient, subject, and message')
+      return
+    }
+    setSendingEmail(true)
+    try {
+      await api.post(`/audits/${id}/send-email`, emailForm)
+      toast.success(`Email sent to ${emailForm.to}!`)
+      setEmailModal(false)
+      setEmailForm({ to: '', subject: '', body: '' })
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || 'Failed to send email')
+    }
+    setSendingEmail(false)
   }
 
   if (isLoading) {
@@ -250,7 +327,15 @@ export default function AuditDetailPage() {
             disabled={exporting === 'pdf'}
           >
             {exporting === 'pdf' ? <Loader2 size={14} className="spin" /> : <FileDown size={15} />}
-            PDF Report
+            PDF
+          </button>
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={() => handleExport('docx')}
+            disabled={exporting === 'docx'}
+          >
+            {exporting === 'docx' ? <Loader2 size={14} className="spin" /> : <FileText size={15} />}
+            DOCX
           </button>
           <button
             className="btn btn-outline btn-sm"
@@ -258,7 +343,16 @@ export default function AuditDetailPage() {
             disabled={exporting === 'xlsx'}
           >
             {exporting === 'xlsx' ? <Loader2 size={14} className="spin" /> : <FileSpreadsheet size={15} />}
-            Excel Report
+            XLSX
+          </button>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              setEmailModal(true)
+              if (!emailForm.subject) handleDraftEmail()
+            }}
+          >
+            <Mail size={15} /> Send Email
           </button>
         </div>
       </div>
@@ -604,6 +698,60 @@ export default function AuditDetailPage() {
               </div>
             )}
           </div>
+
+          {/* Ask AI About Uploaded Documents (Q&A) */}
+          <div className="ai-panel" style={{ marginTop: 20 }}>
+            <div className="ai-panel-header">
+              <span className="flex items-center gap-2" style={{ fontSize: 15, fontWeight: 700 }}>
+                <MessageSquare size={16} color="var(--accent-bright)" /> Ask AI About Uploaded Documents
+              </span>
+              <span className="text-xs text-muted">{docs.length} document(s) in context</span>
+            </div>
+
+            <form onSubmit={handleAskDocument} className="flex gap-2" style={{ marginBottom: 14 }}>
+              <input
+                className="form-input"
+                placeholder="Ask a question about the uploaded PDFs, spreadsheets, or findings..."
+                value={qaQuestion}
+                onChange={(e) => setQaQuestion(e.target.value)}
+                disabled={askingQa || docs.length === 0}
+              />
+              <button
+                type="submit"
+                className="btn btn-ai"
+                disabled={askingQa || !qaQuestion.trim() || docs.length === 0}
+              >
+                {askingQa ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
+                {askingQa ? 'Thinking...' : 'Ask AI'}
+              </button>
+            </form>
+
+            {qaHistory.length === 0 ? (
+              <p className="text-sm text-muted">
+                {docs.length === 0
+                  ? 'Upload at least one document above to ask AI questions about its content.'
+                  : 'Example: "What critical safety hazards were found?" or "Which equipment is missing calibration?"'}
+              </p>
+            ) : (
+              <div style={{ display: 'grid', gap: 12 }}>
+                {qaHistory.map((item, idx) => (
+                  <div key={idx} className="ai-finding-card" style={{ borderLeftColor: 'var(--accent)' }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--accent-bright)', marginBottom: 6 }}>
+                      Q: {item.question}
+                    </div>
+                    <div style={{ fontSize: 13.5, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
+                      {item.answer}
+                    </div>
+                    {item.docs?.length > 0 && (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 8 }}>
+                        Sources: {item.docs.join(', ')}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -845,6 +993,84 @@ export default function AuditDetailPage() {
             <div className="modal-footer">
               <button className="btn btn-outline" onClick={() => setPreviewDoc(null)}>Close</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Send Audit Report Email Modal */}
+      {emailModal && (
+        <div className="modal-overlay" onClick={() => setEmailModal(false)}>
+          <div className="modal" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3 className="modal-title">Send Audit Findings Email</h3>
+                <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Generate and send a professional email directly via Gmail SMTP
+                </p>
+              </div>
+              <button className="btn btn-ghost btn-icon" onClick={() => setEmailModal(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendEmail}>
+              <div className="form-group">
+                <label className="form-label">Recipient Email(s) *</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="manager@company.com, safety@company.com"
+                  value={emailForm.to}
+                  onChange={(e) => setEmailForm((f) => ({ ...f, to: e.target.value }))}
+                  required
+                />
+              </div>
+
+              <div className="form-group">
+                <div className="flex justify-between items-center" style={{ marginBottom: 7 }}>
+                  <label className="form-label" style={{ marginBottom: 0 }}>Subject *</label>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={handleDraftEmail}
+                    disabled={draftingEmail}
+                  >
+                    {draftingEmail ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                    {draftingEmail ? 'Drafting...' : 'AI Draft Email'}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Audit Findings Report..."
+                  value={emailForm.subject}
+                  onChange={(e) => setEmailForm((f) => ({ ...f, subject: e.target.value }))}
+                  required
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Message Body *</label>
+                <textarea
+                  className="form-textarea"
+                  rows={9}
+                  placeholder="Write or AI-draft the audit findings email..."
+                  value={emailForm.body}
+                  onChange={(e) => setEmailForm((f) => ({ ...f, body: e.target.value }))}
+                  required
+                />
+              </div>
+
+              <div className="modal-footer">
+                <button type="button" className="btn btn-outline" onClick={() => setEmailModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={sendingEmail}>
+                  {sendingEmail ? <Loader2 size={15} className="spin" /> : <Send size={15} />}
+                  {sendingEmail ? 'Sending...' : 'Send Email'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

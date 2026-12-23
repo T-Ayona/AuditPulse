@@ -179,6 +179,22 @@ const sendOverdue = async (email, name, capa) => {
   await sendMail(email, `OVERDUE — ${capa.title}`, html);
 };
 
+const sendCustomAuditReport = async (to, subject, bodyText, audit) => {
+  const safeHtmlBody = String(bodyText || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n/g, '<br>');
+
+  const html = baseTemplate(subject || `Audit Report: ${audit?.title || ''}`, `
+    <div style="font-size: 14px; line-height: 1.65; color: #1f2937;">
+      ${safeHtmlBody}
+    </div>
+    ${audit?.id ? `<a href="${process.env.APP_URL}/audits/${audit.id}" class="btn">Open Audit in AuditPulse</a>` : ''}
+  `);
+  await sendMail(to, subject, html);
+};
+
 module.exports = {
   sendAccountCreated,
   sendCapaAssigned,
@@ -188,4 +204,5 @@ module.exports = {
   sendCapaRejected,
   sendDeadlineApproaching,
   sendOverdue,
+  sendCustomAuditReport,
 };

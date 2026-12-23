@@ -13,8 +13,11 @@ router.post('/:id/documents', requireRole('auditor', 'admin'), auditDocUpload.si
 router.delete('/:id/documents/:docId', requireRole('auditor', 'admin'), ctrl.deleteDocument);
 router.post('/:id/checklist', requireRole('auditor', 'admin'), ctrl.submitChecklist);
 
-// AI analyze route (registered here, implemented in ai controller)
+// AI analyze & Q&A / Email routes (registered here, implemented in ai controller)
 const aiCtrl = require('../controllers/ai.controller');
 router.post('/:id/analyze', requireRole('auditor', 'admin'), aiCtrl.analyzeAudit);
+router.post('/:id/ask', requireRole('auditor', 'manager', 'admin'), aiCtrl.askDocumentQuestion);
+router.post('/:id/draft-email', requireRole('auditor', 'manager', 'admin'), aiCtrl.draftAuditEmail);
+router.post('/:id/send-email', requireRole('auditor', 'manager', 'admin'), aiCtrl.sendAuditEmail);
 
 module.exports = router;

@@ -4,10 +4,12 @@ const path = require('path');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
-const PRIMARY_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const FALLBACK_MODELS = [PRIMARY_MODEL, 'gemini-flash-latest', 'gemini-2.5-flash-lite'].filter(
-  (v, i, a) => a.indexOf(v) === i
-);
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const FALLBACK_MODELS = [
+  PRIMARY_MODEL,
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite-preview',
+].filter((v, i, a) => a.indexOf(v) === i);
 
 const VALID_SEVERITIES = new Set(['critical', 'major', 'minor', 'observation']);
 
@@ -52,7 +54,7 @@ const parseJsonFromResponse = (text, expectArray = false) => {
   }
 };
 
-const runWithFallback = async (contents, jsonMode = false) => {
+const runWithFallback = async (contents, jsonMode = false, maxOutputTokens = 1200) => {
   let lastErr;
   for (const modelName of FALLBACK_MODELS) {
     try {
@@ -60,6 +62,7 @@ const runWithFallback = async (contents, jsonMode = false) => {
         model: modelName,
         generationConfig: {
           temperature: 0.2,
+          maxOutputTokens,
           ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
         },
       });
@@ -70,7 +73,7 @@ const runWithFallback = async (contents, jsonMode = false) => {
       console.warn(`Gemini model ${modelName} failed: ${err.message}`);
     }
   }
-  throw lastErr || new Error('All Gemini models failed');
+  throw lastErr || new Error('All Gemini Flash-Lite models failed');
 };
 
 const sanitizeAnalysis = (parsed) => {
@@ -100,11 +103,12 @@ const sanitizeAnalysis = (parsed) => {
  */
 const analyzeText = async (textContent) => {
   checkRateLimit();
-  const truncated = String(textContent || '').slice(0, 120000);
+  // Cap input to ~24k chars (~6k tokens) to stay well within free-tier TPM limits
+  const truncated = String(textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24000);
   const prompt = `${ANALYZE_PROMPT}\n\n${truncated}`;
 
   try {
-    const text = await runWithFallback(prompt, true);
+    const text = await runWithFallback(prompt, true, 1500);
     const parsed = parseJsonFromResponse(text, false);
     return sanitizeAnalysis(parsed);
   } catch (err) {
@@ -247,6 +251,81 @@ Return ONLY plain summary prose, no JSON, no markdown headings.`;
   }
 };
 
+/**
+ * Answer a user question grounded in the uploaded audit documents & findings
+ */
+const answerDocumentQuestion = async (question, auditTitle, documents = [], findings = []) => {
+  checkRateLimit();
+
+  const docsContext = documents
+    .map((d, i) => {
+      const content = (d.text_content || '').replace(/\s+/g, ' ').trim();
+      const snippet = content ? content.slice(0, 10000) : '[No extracted text — image or unscanned file]';
+      return `Doc ${i + 1} (${d.file_name}):\n${snippet}`;
+    })
+    .join('\n\n')
+    .slice(0, 28000);
+
+  const findingsContext = findings.length
+    ? findings.map((f, i) => `${i + 1}. [${String(f.severity || 'minor').toUpperCase()}] ${f.title}: ${f.description}`).join('\n')
+    : 'No findings recorded yet.';
+
+  const prompt = `You are an expert engineering & compliance auditor assistant.
+Answer the user's question based ONLY on the uploaded audit documents and recorded findings below.
+If the answer is not present in the documents, state that clearly. Cite the document name(s) you used.
+
+Audit: ${auditTitle}
+
+Uploaded Documents:
+${docsContext || 'No documents uploaded.'}
+
+Recorded Findings:
+${findingsContext}
+
+User Question: ${question}
+
+Return a clear, well-structured answer (plain text, concise paragraphs or bullet points).`;
+
+  const text = await runWithFallback(prompt, false, 800);
+  return text.trim();
+};
+
+/**
+ * Draft a professional email based on audit findings & report
+ */
+const draftAuditEmail = async (auditData, tone = 'formal') => {
+  checkRateLimit();
+  const findings = (auditData.findings || []).filter((f) => f && f.title);
+  const findingsText = findings
+    .map((f, i) => `${i + 1}. [${String(f.severity || 'minor').toUpperCase()}] ${f.title} — ${f.description}`)
+    .join('\n');
+
+  const prompt = `Draft a professional ${tone} email summarizing an engineering audit report and its findings.
+
+Audit Title: ${auditData.title}
+Department: ${auditData.department_name}
+Auditor: ${auditData.auditor_name}
+Date: ${auditData.audit_date}
+Status: ${auditData.status}
+Total Findings: ${findings.length}
+
+Findings:
+${findingsText || 'No findings recorded.'}
+
+Return ONLY a valid JSON object with no markdown:
+{
+  "subject": "Clear, professional email subject line",
+  "body": "Well-structured plain-text email body with greeting, summary, key findings, recommended next steps, and sign-off"
+}`;
+
+  const text = await runWithFallback(prompt, true);
+  const parsed = parseJsonFromResponse(text, false);
+  if (!parsed || !parsed.subject || !parsed.body) {
+    throw new Error('Could not parse drafted email from Gemini');
+  }
+  return { subject: String(parsed.subject).trim(), body: String(parsed.body).trim() };
+};
+
 module.exports = {
   analyzeText,
   analyzeImage,
@@ -254,4 +333,6 @@ module.exports = {
   checkRecurring,
   generateInvestigationQuestions,
   summarizeAudit,
+  answerDocumentQuestion,
+  draftAuditEmail,
 };

@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const geminiService = require('../services/gemini.service');
+const emailService = require('../services/email.service');
 const { extractText, isImage, isPDF, resolveMimeType } = require('../utils/fileParser');
 const fs = require('fs');
 
@@ -231,4 +232,150 @@ const recurringCheck = async (req, res, next) => {
   }
 };
 
-module.exports = { analyzeAudit, suggestQuestions, summarizeAudit, recurringCheck };
+/**
+ * POST /api/v1/audits/:id/ask
+ * Ask a question about the uploaded audit documents & findings
+ */
+const askDocumentQuestion = async (req, res, next) => {
+  try {
+    const { id: audit_id } = req.params;
+    const { question } = req.body || {};
+    if (!question || !String(question).trim()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Question is required' },
+      });
+    }
+
+    const auditRes = await db.query('SELECT id, title FROM audits WHERE id = $1', [audit_id]);
+    if (!auditRes.rows[0]) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Audit not found' } });
+    }
+
+    const docsRes = await db.query(
+      'SELECT id, file_name, file_path, file_type, text_content FROM audit_documents WHERE audit_id = $1 ORDER BY uploaded_at ASC',
+      [audit_id]
+    );
+
+    // Ensure text is extracted for any text-based documents that don't have text_content yet
+    for (const doc of docsRes.rows) {
+      if (!doc.text_content && fs.existsSync(doc.file_path) && !isImage(doc.file_type, doc.file_path)) {
+        const extracted = await extractText(doc.file_path, doc.file_type);
+        if (extracted) {
+          doc.text_content = extracted;
+          await db.query('UPDATE audit_documents SET text_content = $1 WHERE id = $2', [extracted, doc.id]);
+        }
+      }
+    }
+
+    const findingsRes = await db.query(
+      'SELECT title, description, severity, status FROM findings WHERE audit_id = $1 ORDER BY created_at DESC',
+      [audit_id]
+    );
+
+    const answer = await geminiService.answerDocumentQuestion(
+      String(question).trim(),
+      auditRes.rows[0].title,
+      docsRes.rows,
+      findingsRes.rows
+    );
+
+    res.json({
+      success: true,
+      data: {
+        question: String(question).trim(),
+        answer,
+        documents_referenced: docsRes.rows.map((d) => d.file_name),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * POST /api/v1/audits/:id/draft-email
+ * Generate a professional email draft based on audit findings & report
+ */
+const draftAuditEmail = async (req, res, next) => {
+  try {
+    const { id: audit_id } = req.params;
+    const { tone = 'formal' } = req.body || {};
+
+    const auditRes = await db.query(
+      `SELECT a.*, d.name as department_name, u.name as auditor_name
+       FROM audits a
+       JOIN departments d ON a.department_id = d.id
+       JOIN users u ON a.auditor_id = u.id
+       WHERE a.id = $1`,
+      [audit_id]
+    );
+    if (!auditRes.rows[0]) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Audit not found' } });
+    }
+    const a = auditRes.rows[0];
+    const findingsRes = await db.query(
+      'SELECT title, description, severity, status FROM findings WHERE audit_id = $1 ORDER BY created_at DESC',
+      [audit_id]
+    );
+    const findings = findingsRes.rows;
+
+    try {
+      const draft = await geminiService.draftAuditEmail({ ...a, findings }, tone);
+      return res.json({ success: true, data: { ...draft, source: 'gemini_ai' } });
+    } catch (aiErr) {
+      // Structured fallback if Gemini quota/billing is unavailable
+      const dateStr = new Date(a.audit_date).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+      const lines = findings.length
+        ? findings.map((f, i) => `${i + 1}. [${String(f.severity).toUpperCase()}] ${f.title}\n   ${f.description}`).join('\n\n')
+        : 'No findings have been recorded for this audit yet.';
+      return res.json({
+        success: true,
+        data: {
+          subject: `Audit Findings Report: ${a.title} (${a.department_name})`,
+          body: `Dear Team,\n\nPlease find below the summary of the engineering audit "${a.title}" conducted for ${a.department_name} on ${dateStr} by ${a.auditor_name}.\n\nTotal Findings Recorded: ${findings.length}\n\nKey Findings:\n${lines}\n\nPlease review the assigned Corrective & Preventive Actions (CAPAs) in AuditPulse and submit evidence by the respective due dates.\n\nBest regards,\n${a.auditor_name}\nAuditPulse Compliance Team`,
+          source: 'template_fallback',
+        },
+      });
+    }
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * POST /api/v1/audits/:id/send-email
+ * Send a professional audit report email via Gmail SMTP
+ */
+const sendAuditEmail = async (req, res, next) => {
+  try {
+    const { id: audit_id } = req.params;
+    const { to, subject, body } = req.body || {};
+    if (!to || !subject || !body) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Recipient (to), subject, and body are required' },
+      });
+    }
+
+    const auditRes = await db.query('SELECT id, title FROM audits WHERE id = $1', [audit_id]);
+    if (!auditRes.rows[0]) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Audit not found' } });
+    }
+
+    await emailService.sendCustomAuditReport(to, subject, body, auditRes.rows[0]);
+    res.json({ success: true, message: `Email sent successfully to ${to}` });
+  } catch (err) {
+    next(err);
+  }
+};
+
+module.exports = {
+  analyzeAudit,
+  suggestQuestions,
+  summarizeAudit,
+  recurringCheck,
+  askDocumentQuestion,
+  draftAuditEmail,
+  sendAuditEmail,
+};
