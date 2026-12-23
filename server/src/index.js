@@ -43,7 +43,7 @@ const corsOptions = {
 // Security
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors(corsOptions));
-app.options('*', cors(corsOptions));
+app.options('/{*splat}', cors(corsOptions));
 
 // Auth rate limiter
 const authLimiter = rateLimit({
