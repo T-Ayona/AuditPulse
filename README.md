@@ -232,4 +232,4 @@ node reset-passwords.js
 
 ---
 
-*Built with ❤️ — PERN Stack + Google Gemini AI*
+
